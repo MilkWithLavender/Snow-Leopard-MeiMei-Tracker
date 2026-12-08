@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 from threading import Lock
 from time import monotonic_ns
@@ -61,6 +62,37 @@ def has_open_palm(result):
     )
 
 
+class SongPlayer:
+    """Plays an audio file with macOS's afplay while the snow leopard is shown.
+
+    Detection can drop out for a frame or two, so the song only stops after the
+    leopard has been gone for `grace_s` seconds.
+    """
+
+    def __init__(self, path, grace_s=0.5):
+        self.path = path
+        self.grace_ns = int(grace_s * 1e9)
+        self.process = None
+        self.last_seen_ns = 0
+
+    def update(self, showing):
+        now = monotonic_ns()
+        if showing:
+            self.last_seen_ns = now
+            # Start (or restart once the song ends) while the leopard is visible.
+            if self.process is None or self.process.poll() is not None:
+                self.process = subprocess.Popen(["afplay", str(self.path)])
+        elif self.process is not None and now - self.last_seen_ns > self.grace_ns:
+            self.stop()
+
+    def stop(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+                self.process.wait()
+            self.process = None
+
+
 def scale_to_height(image, height):
     """Resize image to the given height, keeping its aspect ratio (no padding)."""
     width = round(image.shape[1] * height / image.shape[0])
@@ -74,6 +106,11 @@ def main():
         raise FileNotFoundError(f"Could not load image: {leopard_path}")
     leopard_panel = None  # sized to match the camera frame once we have one
     empty_panel = None
+
+    song_path = Path(__file__).with_name("Nova Charisma - Stolen From Each Other.mp3")
+    if not song_path.is_file():
+        raise FileNotFoundError(f"Song not found: {song_path}")
+    player = SongPlayer(song_path)
 
     model_path = Path(__file__).with_name("gesture_recognizer.task")
     if not model_path.is_file():
@@ -130,6 +167,7 @@ def main():
                     empty_panel = np.zeros_like(leopard_panel)
 
                 show_leopard = result is not None and has_open_palm(result)
+                player.update(show_leopard)
                 right_panel = leopard_panel if show_leopard else empty_panel
                 canvas = np.hstack((frame, right_panel))
 
@@ -137,6 +175,7 @@ def main():
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
     finally:
+        player.stop()
         camera.release()
         cv2.destroyAllWindows()
 
